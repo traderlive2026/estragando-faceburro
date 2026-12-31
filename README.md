@@ -1,6 +1,6 @@
 # Estragando e Faceburro
 
-Um app Android com dois ícones: **Estragando** abre o Instagram e **Faceburro** abre o Facebook, pelas páginas oficiais.
+Um app Android com um ícone só, que se chama **Estragando** quando está no Instagram e **Faceburro** quando está no Facebook (páginas oficiais).
 Dentro dele, o botão no alto troca de um para o outro.
 
 - Esconde publicações patrocinadas e não fala com servidores de propaganda.

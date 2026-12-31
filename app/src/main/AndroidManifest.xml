@@ -18,7 +18,7 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale" />
         <receiver android:name=".InstallReceiver" android:exported="false" />
-        <!-- Dois ícones na tela do celular, um para cada rede; os dois abrem o mesmo app. -->
+        <!-- Um ícone só na tela do celular. O app liga o que tem o nome da rede em uso e desliga o outro. -->
         <activity-alias
             android:name=".Estragando"
             android:targetActivity=".MainActivity"
@@ -32,6 +32,7 @@
         </activity-alias>
         <activity-alias
             android:name=".Faceburro"
+            android:enabled="false"
             android:targetActivity=".MainActivity"
             android:label="Faceburro"
             android:icon="@mipmap/ic_faceburro"

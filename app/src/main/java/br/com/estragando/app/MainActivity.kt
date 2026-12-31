@@ -4,7 +4,9 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -439,6 +441,28 @@ class MainActivity : Activity() {
         telas[atual.ordinal]?.onPause()
         CookieManager.getInstance().flush()
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        acertarIcone()
+    }
+
+    /**
+     * Um ícone só na tela do celular: ele se chama Estragando ou Faceburro, conforme a rede em uso.
+     * A troca é feita quando o app sai da tela, para não atrapalhar quem está usando.
+     */
+    private fun acertarIcone() {
+        try {
+            val pm = packageManager
+            // Primeiro liga o ícone certo, depois desliga o outro: nunca fica sem nenhum.
+            for (rede in listOf(atual, atual.outra)) {
+                val nome = ComponentName(this, "$packageName.${rede.nome}")
+                val quer = if (rede == atual) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                if (pm.getComponentEnabledSetting(nome) != quer) pm.setComponentEnabledSetting(nome, quer, PackageManager.DONT_KILL_APP)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     // ---------------------------------------------------------------- tempo de uso
