@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Só para instalar a própria atualização. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application
+        android:label="Estragando e Faceburro"
+        android:icon="@mipmap/ic_estragando"
+        android:theme="@style/Tema"
+        android:allowBackup="false"
+        android:usesCleartextTraffic="${semCadeado}"
+        android:enableOnBackInvokedCallback="false"
+        android:hardwareAccelerated="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale" />
+        <receiver android:name=".InstallReceiver" android:exported="false" />
+        <!-- Dois ícones na tela do celular, um para cada rede; os dois abrem o mesmo app. -->
+        <activity-alias
+            android:name=".Estragando"
+            android:targetActivity=".MainActivity"
+            android:label="Estragando"
+            android:icon="@mipmap/ic_estragando"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Faceburro"
+            android:targetActivity=".MainActivity"
+            android:label="Faceburro"
+            android:icon="@mipmap/ic_faceburro"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>

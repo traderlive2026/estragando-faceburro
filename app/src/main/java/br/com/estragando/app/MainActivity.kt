@@ -1,0 +1,604 @@
+package br.com.estragando.app
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.SystemClock
+import android.text.InputType
+import android.util.Base64
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import java.io.ByteArrayInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : Activity() {
+
+    private enum class Rede(val nome: String, val letra: String, val inicio: String, val cor: Int, val icone: Int) {
+        ESTRAGANDO("Estragando", "e", "https://www.instagram.com/", R.color.estragando, R.mipmap.ic_estragando),
+        FACEBURRO("Faceburro", "f", "https://m.facebook.com/", R.color.faceburro, R.mipmap.ic_faceburro);
+
+        val outra get() = if (this == ESTRAGANDO) FACEBURRO else ESTRAGANDO
+    }
+
+    private val telas = arrayOfNulls<WebView>(2)
+
+    /** Último endereço de vídeo que cada tela pediu à internet (usado quando a página esconde o endereço). */
+    private val capturado = arrayOfNulls<String>(2)
+    private var atual = Rede.ESTRAGANDO
+    private var videoTocando: String? = null
+    private var agente = ""
+
+    private lateinit var raiz: FrameLayout
+    private lateinit var coluna: LinearLayout
+    private lateinit var titulo: TextView
+    private lateinit var trocar: TextView
+    private lateinit var miolo: FrameLayout
+    private lateinit var progresso: ProgressBar
+    private lateinit var baixar: TextView
+
+    private var escolha: ValueCallback<Array<Uri>>? = null
+    private var telaCheia: View? = null
+    private var fimTelaCheia: WebChromeClient.CustomViewCallback? = null
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    override fun onCreate(estado: Bundle?) {
+        super.onCreate(estado)
+        montarTela()
+        CookieManager.getInstance().setAcceptCookie(true)
+        val pedida = redeDoIcone(intent)
+        val guardada = estado?.getString("rede")?.let { n -> Rede.values().firstOrNull { it.name == n } }
+        Uso.abrir(this)
+        mostrar(guardada ?: pedida ?: Rede.ESTRAGANDO)
+        if (Uso.arroba == null) pedirArroba(primeiraVez = true) else procurarAtualizacao(porPedido = false)
+        abrirEndereco(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        redeDoIcone(intent)?.let { if (it != atual) mostrar(it) }
+        abrirEndereco(intent)
+    }
+
+    override fun onSaveInstanceState(estado: Bundle) {
+        super.onSaveInstanceState(estado)
+        estado.putString("rede", atual.name)
+    }
+
+    /** Um endereço do Instagram ou do Facebook entregue junto com o ícone abre direto nele. */
+    private fun abrirEndereco(i: Intent?) {
+        val u = i?.data ?: return
+        if (u.scheme == "https" && daCasa(u)) telas[atual.ordinal]?.loadUrl(u.toString())
+    }
+
+    /** Cada ícone da tela do celular abre a sua rede. */
+    private fun redeDoIcone(i: Intent?): Rede? {
+        val nome = i?.component?.className ?: return null
+        return when {
+            nome.endsWith(".Faceburro") -> Rede.FACEBURRO
+            nome.endsWith(".Estragando") -> Rede.ESTRAGANDO
+            else -> null
+        }
+    }
+
+    // ---------------------------------------------------------------- tela
+
+    private fun montarTela() {
+        raiz = FrameLayout(this)
+        coluna = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val barra = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, 0, 0)
+        }
+        titulo = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 19f; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener { telas[atual.ordinal]?.reload() }
+            setOnLongClickListener { telas[atual.ordinal]?.loadUrl(atual.inicio); true }
+        }
+        trocar = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(14), 0, dp(14), 0)
+            background = GradientDrawable().apply { cornerRadius = dp(17).toFloat(); setColor(0x33FFFFFF) }
+            setOnClickListener { mostrar(atual.outra) }
+        }
+        barra.addView(titulo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        barra.addView(trocar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
+        val pontinhos = TextView(this).apply {
+            text = "⋮"; setTextColor(Color.WHITE); textSize = 24f; gravity = Gravity.CENTER
+            contentDescription = "Mais opções"
+            setOnClickListener { abrirMenu(it) }
+        }
+        barra.addView(pontinhos, LinearLayout.LayoutParams(dp(40), dp(46)))
+        coluna.addView(barra, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46)))
+
+        val noite = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        miolo = FrameLayout(this).apply { setBackgroundColor(if (noite) Color.BLACK else Color.WHITE) }
+        progresso = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; visibility = View.GONE }
+        baixar = TextView(this).apply {
+            text = "⬇  Baixar vídeo"
+            setTextColor(Color.WHITE); textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(18), 0, dp(18), 0)
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+            setOnClickListener { baixarVideo() }
+        }
+        miolo.addView(progresso, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP))
+        miolo.addView(
+            baixar,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(56)
+            },
+        )
+        coluna.addView(miolo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        raiz.addView(coluna, FrameLayout.LayoutParams(-1, -1))
+        setContentView(raiz)
+
+        // No Android 15 em diante o app ocupa a tela inteira: deixa espaço para o relógio, os botões e o teclado.
+        if (Build.VERSION.SDK_INT >= 30) {
+            raiz.setOnApplyWindowInsetsListener { _, w ->
+                val b = w.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val t = w.getInsets(WindowInsets.Type.ime())
+                coluna.setPadding(b.left, b.top, b.right, maxOf(b.bottom, t.bottom))
+                w
+            }
+        }
+    }
+
+    private fun mostrar(rede: Rede) {
+        val antes = telas[atual.ordinal]
+        if (rede != atual) { contar(); antes?.let { it.onPause(); it.visibility = View.GONE } }
+        atual = rede
+        Uso.somar(rede.letra, 0, abertura = true)
+        val cor = getColor(rede.cor)
+        coluna.setBackgroundColor(cor)
+        @Suppress("DEPRECATION")
+        run { window.statusBarColor = cor; window.navigationBarColor = cor }
+        titulo.text = rede.nome
+        trocar.text = "Ir para o ${rede.outra.nome}  ›"
+        baixar.background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(cor) }
+        @Suppress("DEPRECATION")
+        setTaskDescription(ActivityManager.TaskDescription(rede.nome, rede.icone))
+        esconderBaixar()
+
+        val tela = telas[rede.ordinal] ?: criarTela(rede).also {
+            telas[rede.ordinal] = it
+            miolo.addView(it, 0, FrameLayout.LayoutParams(-1, -1))
+            it.loadUrl(rede.inicio)
+        }
+        tela.visibility = View.VISIBLE
+        tela.onResume()
+        tela.requestFocus()
+        progresso.visibility = if (tela.progress in 1..99) View.VISIBLE else View.GONE
+    }
+
+    // ---------------------------------------------------------------- navegador
+
+    private fun criarTela(rede: Rede): WebView {
+        val w = WebView(this)
+        w.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportMultipleWindows(false)
+            mediaPlaybackRequiresUserGesture = true
+            // Segurança: a página não lê arquivos do celular, não pede localização e só usa conexão protegida.
+            allowFileAccess = false
+            allowContentAccess = false
+            setGeolocationEnabled(false)
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            safeBrowsingEnabled = true
+            // Apresenta-se como um navegador comum de celular, para os sites entregarem a versão completa.
+            agente = userAgentString.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+ "), "")
+            userAgentString = agente
+        }
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
+        w.isVerticalScrollBarEnabled = false
+        w.overScrollMode = View.OVER_SCROLL_NEVER
+        w.addJavascriptInterface(Ponte(rede), "EF")
+        w.webViewClient = Cliente(rede)
+        w.webChromeClient = Cromo(rede)
+        return w
+    }
+
+    private inner class Cliente(val rede: Rede) : WebViewClient() {
+        override fun shouldOverrideUrlLoading(v: WebView, p: WebResourceRequest): Boolean {
+            val u = p.url
+            val esquema = u.scheme?.lowercase()
+            if (esquema == "http") return true // sem cadeado, não abre
+            if (esquema == "https") {
+                if (!p.isForMainFrame || daCasa(u)) return false
+                abrirFora(u)
+                return true
+            }
+            // "mailto:" e "tel:" abrem o app certo; o resto (chamar o app oficial, lojas) é ignorado.
+            if (esquema == "mailto" || esquema == "tel") abrirFora(u)
+            return true
+        }
+
+        override fun shouldInterceptRequest(v: WebView, p: WebResourceRequest): WebResourceResponse? {
+            val host = p.url.host?.lowercase() ?: return null
+            if (PROPAGANDA.any { host == it || host.endsWith(".$it") }) {
+                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            if ((host.endsWith("fbcdn.net") || host.endsWith("cdninstagram.com")) && p.url.path?.contains(".mp4") == true) {
+                if (!soAudio(p.url)) capturado[rede.ordinal] = semPedaco(p.url.toString())
+            }
+            return null
+        }
+
+        override fun onPageStarted(v: WebView, url: String?, icone: Bitmap?) {
+            if (rede == atual) esconderBaixar()
+        }
+
+        override fun onPageCommitVisible(v: WebView, url: String?) = v.evaluateJavascript(ROTEIRO, null)
+        override fun onPageFinished(v: WebView, url: String?) = v.evaluateJavascript(ROTEIRO, null)
+
+        override fun onReceivedError(v: WebView, p: WebResourceRequest, e: WebResourceError) {
+            if (!p.isForMainFrame) return
+            v.loadDataWithBaseURL(
+                p.url.toString(),
+                "<meta name=viewport content='width=device-width'><body style='font:18px sans-serif;text-align:center;padding:25% 24px;color:#777'>" +
+                    "<p style='font-size:46px;margin:0'>📡</p><p>Sem conexão com a internet.</p>" +
+                    "<p>Toque no nome <b>${rede.nome}</b> no alto da tela para tentar de novo.</p>",
+                "text/html", "utf-8", p.url.toString(),
+            )
+        }
+    }
+
+    private inner class Cromo(val rede: Rede) : WebChromeClient() {
+        override fun onProgressChanged(v: WebView, n: Int) {
+            if (rede != atual) return
+            progresso.progress = n
+            progresso.visibility = if (n in 1..99) View.VISIBLE else View.GONE
+        }
+
+        // Escolher foto ou vídeo do celular para publicar.
+        override fun onShowFileChooser(v: WebView, volta: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+            escolha?.onReceiveValue(null)
+            escolha = volta
+            val tipos = p.acceptTypes.filter { it.contains('/') }.toTypedArray()
+            val i = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(if (tipos.size == 1) tipos[0] else "*/*")
+            if (tipos.size > 1) i.putExtra(Intent.EXTRA_MIME_TYPES, tipos)
+            if (p.mode == FileChooserParams.MODE_OPEN_MULTIPLE) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            return try {
+                startActivityForResult(i, 1); true
+            } catch (e: Exception) {
+                escolha = null; false
+            }
+        }
+
+        // Vídeo em tela cheia.
+        override fun onShowCustomView(view: View, fim: CustomViewCallback) {
+            if (telaCheia != null) { fim.onCustomViewHidden(); return }
+            telaCheia = view; fimTelaCheia = fim
+            view.setBackgroundColor(Color.BLACK)
+            raiz.addView(view, FrameLayout.LayoutParams(-1, -1))
+            coluna.visibility = View.GONE
+            if (Build.VERSION.SDK_INT >= 30) window.insetsController?.hide(WindowInsets.Type.systemBars())
+        }
+
+        override fun onHideCustomView() = sairDaTelaCheia()
+    }
+
+    private fun sairDaTelaCheia() {
+        val v = telaCheia ?: return
+        raiz.removeView(v)
+        telaCheia = null
+        coluna.visibility = View.VISIBLE
+        if (Build.VERSION.SDK_INT >= 30) window.insetsController?.show(WindowInsets.Type.systemBars())
+        fimTelaCheia?.onCustomViewHidden()
+        fimTelaCheia = null
+    }
+
+    private fun daCasa(u: Uri): Boolean {
+        val h = u.host?.lowercase() ?: return false
+        if (h == "l.instagram.com" || h == "l.facebook.com" || h == "lm.facebook.com") return false
+        return CASA.any { h == it || h.endsWith(".$it") }
+    }
+
+    private fun abrirFora(u: Uri) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---------------------------------------------------------------- baixar vídeo
+
+    /** A página avisa quando um vídeo começa ou para de tocar. */
+    private inner class Ponte(val rede: Rede) {
+        @JavascriptInterface
+        fun tocando(endereco: String?) = runOnUiThread {
+            if (rede != atual) return@runOnUiThread
+            videoTocando = endereco
+            baixar.removeCallbacks(somir)
+            baixar.visibility = View.VISIBLE
+        }
+
+        @JavascriptInterface
+        fun parou() = runOnUiThread {
+            if (rede != atual) return@runOnUiThread
+            // Fica mais um pouco na tela, para dar tempo de tocar no botão depois de pausar.
+            baixar.removeCallbacks(somir)
+            baixar.postDelayed(somir, 6000)
+        }
+    }
+
+    private val somir = Runnable { baixar.visibility = View.GONE }
+
+    private fun esconderBaixar() {
+        baixar.removeCallbacks(somir)
+        baixar.visibility = View.GONE
+        videoTocando = null
+    }
+
+    private fun baixarVideo() {
+        val direto = videoTocando?.takeIf { it.startsWith("https://") }
+        val endereco = direto ?: capturado[atual.ordinal]
+        val host = endereco?.let { Uri.parse(it).host?.lowercase() }
+        if (endereco == null || host == null || !(host.endsWith("fbcdn.net") || host.endsWith("cdninstagram.com"))) {
+            aviso("Ainda não deu para pegar este vídeo. Deixe tocar um pouco e toque de novo.")
+            return
+        }
+        try {
+            val nome = "${atual.nome}-${SimpleDateFormat("yyyy-MM-dd-HHmmss", Locale.US).format(Date())}.mp4"
+            val pedido = DownloadManager.Request(Uri.parse(endereco))
+                .addRequestHeader("User-Agent", agente)
+                .addRequestHeader("Referer", atual.inicio)
+                .setTitle(nome)
+                .setDescription("Vídeo do ${atual.nome}")
+                .setMimeType("video/mp4")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "${atual.nome}/$nome")
+            CookieManager.getInstance().getCookie(endereco)?.let { pedido.addRequestHeader("Cookie", it) }
+            getSystemService(DownloadManager::class.java).enqueue(pedido)
+            aviso("Baixando… o vídeo vai para Downloads, pasta ${atual.nome}.")
+        } catch (e: Exception) {
+            aviso("Não foi possível baixar este vídeo.")
+        }
+    }
+
+    private fun aviso(texto: String) = Toast.makeText(this, texto, Toast.LENGTH_LONG).show()
+
+    // ---------------------------------------------------------------- ciclo de vida
+
+    override fun onActivityResult(codigo: Int, resultado: Int, dados: Intent?) {
+        if (codigo != 1) return super.onActivityResult(codigo, resultado, dados)
+        var escolhidos: Array<Uri>? = null
+        if (resultado == RESULT_OK && dados != null) {
+            val varios = dados.clipData
+            escolhidos = if (varios != null) Array(varios.itemCount) { varios.getItemAt(it).uri } else dados.data?.let { arrayOf(it) }
+        }
+        escolha?.onReceiveValue(escolhidos)
+        escolha = null
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (telaCheia != null) return sairDaTelaCheia()
+        val tela = telas[atual.ordinal]
+        if (tela != null && tela.canGoBack()) tela.goBack() else moveTaskToBack(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        telas[atual.ordinal]?.onResume()
+        desde = SystemClock.elapsedRealtime()
+        raiz.postDelayed(relogio, 60_000)
+    }
+
+    override fun onPause() {
+        raiz.removeCallbacks(relogio)
+        contar()
+        desde = 0
+        Uso.enviar()
+        telas[atual.ordinal]?.onPause()
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
+
+    // ---------------------------------------------------------------- tempo de uso
+
+    private var desde = 0L
+    private var voltas = 0
+
+    /** Soma o tempo em que o app ficou na tela desde a última contagem. */
+    private fun contar() {
+        if (desde == 0L) return
+        val segundos = (SystemClock.elapsedRealtime() - desde) / 1000
+        if (segundos > 0) { Uso.somar(atual.letra, segundos, abertura = false); desde += segundos * 1000 }
+    }
+
+    private val relogio = object : Runnable {
+        override fun run() {
+            contar()
+            if (++voltas % 5 == 0) Uso.enviar()
+            raiz.postDelayed(this, 60_000)
+        }
+    }
+
+    // ---------------------------------------------------------------- menu, @ e atualização
+
+    private fun abrirMenu(ancora: View) {
+        val m = PopupMenu(this, ancora)
+        m.menu.add(0, 1, 0, "Recarregar a página")
+        m.menu.add(0, 2, 0, "Ir para o começo")
+        m.menu.add(0, 3, 0, "Procurar atualização (versão ${BuildConfig.VERSION_NAME})")
+        m.menu.add(0, 4, 0, "Meu @ e privacidade")
+        m.setOnMenuItemClickListener {
+            when (it.itemId) {
+                1 -> telas[atual.ordinal]?.reload()
+                2 -> telas[atual.ordinal]?.loadUrl(atual.inicio)
+                3 -> procurarAtualizacao(porPedido = true)
+                4 -> pedirArroba(primeiraVez = false)
+            }
+            true
+        }
+        m.show()
+    }
+
+    /** Na primeira vez, explica o que o app registra e pede o @ da pessoa. */
+    private fun pedirArroba(primeiraVez: Boolean) {
+        val campo = EditText(this).apply {
+            hint = "seu @ do Instagram"; setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setText(Uso.arroba ?: "")
+        }
+        val caixa = FrameLayout(this).apply { setPadding(dp(22), dp(4), dp(22), 0); addView(campo) }
+        val janela = AlertDialog.Builder(this)
+            .setTitle(if (primeiraVez) "Antes de começar" else "Meu @ e privacidade")
+            .setMessage(
+                "Este app foi feito por um amigo. Ele não é do Instagram nem do Facebook.\n\n" +
+                    "• Você entra com a sua conta nas páginas oficiais. O app não vê nem guarda a sua senha.\n" +
+                    "• O dono do app vê num painel o seu @ e quanto tempo você usou o app.\n" +
+                    "• O que você vê, curte ou escreve não é registrado.",
+            )
+            .setView(caixa)
+            .setCancelable(!primeiraVez)
+            .setPositiveButton(if (primeiraVez) "Concordo e entrar" else "Salvar", null)
+            .setNegativeButton(if (primeiraVez) "Sair" else "Fechar") { _, _ -> if (primeiraVez) finish() }
+            .create()
+        janela.setOnShowListener {
+            janela.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val a = campo.text.toString().trim().removePrefix("@").lowercase()
+                if (!Uso.valido(a)) { campo.error = "Escreva o seu @, só letras, números, ponto e _"; return@setOnClickListener }
+                Uso.arroba = a
+                janela.dismiss()
+                if (primeiraVez) procurarAtualizacao(porPedido = false)
+            }
+        }
+        janela.show()
+    }
+
+    private fun procurarAtualizacao(porPedido: Boolean) {
+        val guarda = getSharedPreferences("app", 0)
+        val agora = System.currentTimeMillis()
+        // Sozinho, só pergunta uma vez por dia.
+        if (!porPedido && agora - guarda.getLong("conferiu", 0) < 24 * 3600_000L) return
+        if (porPedido) aviso("Procurando…")
+        Updater.check { nova, alcancou ->
+            if (isFinishing || isDestroyed) return@check
+            if (alcancou) guarda.edit().putLong("conferiu", agora).apply()
+            when {
+                nova != null -> AlertDialog.Builder(this)
+                    .setTitle("Versão nova: ${nova.version}")
+                    .setMessage("Você está com a ${BuildConfig.VERSION_NAME}. Quer atualizar agora? O seu login continua guardado.")
+                    .setPositiveButton("Atualizar agora") { _, _ ->
+                        aviso("Baixando a versão nova…")
+                        Updater.install(this, nova) { erro -> if (erro.isNotEmpty()) aviso(erro) }
+                    }
+                    .setNegativeButton("Depois", null)
+                    .show()
+                porPedido -> aviso(if (alcancou) "Você já está com a versão mais nova." else "Não consegui consultar. Verifique a internet.")
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        telas.forEach { it?.let { w -> miolo.removeView(w); w.destroy() } }
+        super.onDestroy()
+    }
+
+    private companion object {
+        /** Endereços que continuam dentro do app; qualquer outro abre no navegador do celular. */
+        val CASA = listOf(
+            "instagram.com", "facebook.com", "fb.com", "fb.me", "fb.watch", "messenger.com", "meta.com",
+            "facebook.net", "fbcdn.net", "cdninstagram.com", "fbsbx.com",
+        )
+
+        /** Servidores de propaganda e de rastreio: o app nem chega a pedir nada a eles. */
+        val PROPAGANDA = listOf(
+            "doubleclick.net", "googlesyndication.com", "googleadservices.com", "googletagservices.com",
+            "googletagmanager.com", "google-analytics.com", "adnxs.com", "adsrvr.org", "amazon-adsystem.com",
+            "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "scorecardresearch.com", "moatads.com",
+            "an.facebook.com", "atdmt.com", "atlassolutions.com",
+        )
+
+        /** Os vídeos longos vêm em duas partes, imagem e som; a parte só de som não serve para baixar. */
+        fun soAudio(u: Uri): Boolean = try {
+            val efg = u.getQueryParameter("efg") ?: ""
+            String(Base64.decode(efg, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)).contains("audio", true)
+        } catch (_: Exception) {
+            false
+        }
+
+        /** Tira do endereço o pedido de "só um pedaço", para vir o vídeo inteiro. */
+        fun semPedaco(endereco: String) =
+            endereco.replace(Regex("(?<=[?&])(bytestart|byteend)=\\d+&?"), "").trimEnd('&', '?')
+
+        /** Roda dentro da página: esconde as publicações patrocinadas e avisa quando um vídeo toca. */
+        const val ROTEIRO = """
+(function () {
+  if (window.__ef) return; window.__ef = 1;
+  var PATROCINADO = /^(patrocinado|sponsored|publicidade|anúncio|anuncio|propaganda)$/i;
+  var CAIXAS = 'article, div[role="article"], div[data-tracking-duration-id], div[data-pagelet^="FeedUnit"]';
+  function limpar() {
+    var caixas = document.querySelectorAll(CAIXAS);
+    for (var i = 0; i < caixas.length; i++) {
+      var c = caixas[i];
+      if (c.__efVisto === c.childElementCount) continue;
+      c.__efVisto = c.childElementCount;
+      var textos = c.querySelectorAll('span, a, div[role="button"]');
+      for (var j = 0; j < textos.length; j++) {
+        var t = textos[j];
+        if (t.childElementCount) continue;
+        var s = (t.textContent || '').trim();
+        if (s.length > 2 && s.length < 14 && PATROCINADO.test(s)) { c.style.display = 'none'; break; }
+      }
+    }
+  }
+  var espera = 0;
+  function agendar() { if (!espera) espera = setTimeout(function () { espera = 0; limpar(); }, 350); }
+  new MutationObserver(agendar).observe(document.documentElement, { childList: true, subtree: true });
+  limpar();
+
+  function eVideo(e) { return e.target && e.target.tagName === 'VIDEO'; }
+  function tocou(v) { try { EF.tocando(v.currentSrc || v.src || ''); } catch (x) {} }
+  document.addEventListener('playing', function (e) { if (eVideo(e)) tocou(e.target); }, true);
+  document.addEventListener('pause', function (e) { if (eVideo(e)) try { EF.parou(); } catch (x) {} }, true);
+  document.addEventListener('ended', function (e) { if (eVideo(e)) try { EF.parou(); } catch (x) {} }, true);
+  var vs = document.querySelectorAll('video');
+  for (var k = 0; k < vs.length; k++) if (!vs[k].paused) tocou(vs[k]);
+})();
+"""
+    }
+}
