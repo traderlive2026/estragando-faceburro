@@ -77,6 +77,8 @@ class MainActivity : Activity() {
         super.onCreate(estado)
         montarTela()
         CookieManager.getInstance().setAcceptCookie(true)
+        // Só no pacote de teste (nunca no que é distribuído): deixa o Mac inspecionar as páginas.
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         val pedida = redeDoIcone(intent)
         val guardada = estado?.getString("rede")?.let { n -> Rede.values().firstOrNull { it.name == n } }
         Uso.abrir(this)
@@ -161,8 +163,8 @@ class MainActivity : Activity() {
         miolo.addView(progresso, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3), Gravity.TOP))
         miolo.addView(
             baixar,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                topMargin = dp(56)
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(76)
             },
         )
         coluna.addView(miolo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -219,6 +221,9 @@ class MainActivity : Activity() {
             loadWithOverviewMode = true
             setSupportMultipleWindows(false)
             mediaPlaybackRequiresUserGesture = true
+            // A letra das páginas não cresce com a "letra grande" do celular: nas telas de entrada do
+            // Facebook e do Instagram as caixas têm altura fixa e a letra maior ficava cortada.
+            textZoom = 100
             // Segurança: a página não lê arquivos do celular, não pede localização e só usa conexão protegida.
             allowFileAccess = false
             allowContentAccess = false
@@ -590,6 +595,39 @@ class MainActivity : Activity() {
   function agendar() { if (!espera) espera = setTimeout(function () { espera = 0; limpar(); }, 350); }
   new MutationObserver(agendar).observe(document.documentElement, { childList: true, subtree: true });
   limpar();
+
+  // Tira os convites para abrir ou baixar o app oficial.
+  var CONVITE = /^(abrir (o )?(app|aplicativo|instagram|facebook)|open (the )?(app|instagram|facebook)|usar o (app|aplicativo)|use the app)$/i;
+  var FAIXA = /^(baixe o facebook para android|get facebook for android)/i;
+  function sumir(e) { e.style.setProperty('display', 'none', 'important'); }
+  function convites() {
+    var bs = document.querySelectorAll('[role="button"], a, button, .native-text');
+    for (var i = 0; i < bs.length; i++) {
+      var b = bs[i];
+      if (b.__efConvite) continue;
+      var s = (b.textContent || '').trim();
+      if (!s || s.length > 70) continue;
+      var faixa = FAIXA.test(s);
+      if (!faixa && !CONVITE.test(s)) continue;
+      b.__efConvite = 1;
+      // Faixa presa no pé da tela: some inteira. Em outro lugar, some só o botão (ou a linha da faixa).
+      var alvo = b, preso = null;
+      for (var p = b; p && p !== document.body; p = p.parentElement) {
+        if (getComputedStyle(p).position === 'fixed') { preso = p; break; }
+      }
+      if (preso) {
+        var r = preso.getBoundingClientRect();
+        if (r.top > innerHeight / 2 && r.height < innerHeight * 0.3) alvo = preso;
+      } else if (faixa) {
+        while (alvo.parentElement && alvo.parentElement !== document.body && alvo.parentElement.getBoundingClientRect().height <= 90) alvo = alvo.parentElement;
+      }
+      sumir(alvo);
+    }
+  }
+  var espera2 = 0;
+  new MutationObserver(function () { if (!espera2) espera2 = setTimeout(function () { espera2 = 0; convites(); }, 400); })
+    .observe(document.documentElement, { childList: true, subtree: true });
+  convites();
 
   function eVideo(e) { return e.target && e.target.tagName === 'VIDEO'; }
   function tocou(v) { try { EF.tocando(v.currentSrc || v.src || ''); } catch (x) {} }
