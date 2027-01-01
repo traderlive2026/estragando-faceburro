@@ -100,6 +100,8 @@ class MainActivity : Activity() {
         super.onCreate(estado)
         montarTela()
         CookieManager.getInstance().setAcceptCookie(true)
+        val aviso = android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(fimDeDownload, aviso, RECEIVER_EXPORTED) else registerReceiver(fimDeDownload, aviso)
         // Só no pacote de teste (nunca no que é distribuído): deixa o Mac inspecionar as páginas.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         val pedida = redeDoIcone(intent)
@@ -289,7 +291,9 @@ class MainActivity : Activity() {
 
         override fun shouldInterceptRequest(v: WebView, p: WebResourceRequest): WebResourceResponse? {
             val host = p.url.host?.lowercase() ?: return null
-            if (PROPAGANDA.any { host == it || host.endsWith(".$it") }) {
+            val caminho = p.url.path.orEmpty()
+            val anuncioDoYoutube = host.endsWith("youtube.com") && CAMINHOS_DE_ANUNCIO.any { caminho.startsWith(it) }
+            if (anuncioDoYoutube || PROPAGANDA.any { host == it || host.endsWith(".$it") }) {
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
             if ((host.endsWith("fbcdn.net") || host.endsWith("cdninstagram.com")) && p.url.path?.contains(".mp4") == true) {
@@ -303,14 +307,19 @@ class MainActivity : Activity() {
         // No X, o leitor de resoluções precisa entrar antes de a página pedir a lista de publicações.
         override fun onLoadResource(v: WebView, url: String?) {
             if (rede == Rede.X && recursos++ < 25) v.evaluateJavascript(GANCHO_X, null)
+            if (rede == Rede.YOUTUBE && recursos++ < 40) v.evaluateJavascript(GANCHO_Y, null)
         }
 
         override fun onPageStarted(v: WebView, url: String?, icone: Bitmap?) {
             recursos = 0
+            if (rede == Rede.YOUTUBE) v.evaluateJavascript(GANCHO_Y, null)
             if (rede == atual) esconderBaixar()
         }
 
-        override fun onPageCommitVisible(v: WebView, url: String?) = v.evaluateJavascript(ROTEIRO, null)
+        override fun onPageCommitVisible(v: WebView, url: String?) {
+            if (rede == Rede.YOUTUBE) v.evaluateJavascript(GANCHO_Y, null)
+            v.evaluateJavascript(ROTEIRO, null)
+        }
         override fun onPageFinished(v: WebView, url: String?) = v.evaluateJavascript(ROTEIRO, null)
 
         override fun onReceivedError(v: WebView, p: WebResourceRequest, e: WebResourceError) {
@@ -390,8 +399,7 @@ class MainActivity : Activity() {
     private inner class Ponte(val rede: Rede) {
         @JavascriptInterface
         fun tocando(endereco: String?, resolucoes: String?) = runOnUiThread {
-            // O YouTube protege os vídeos contra download: lá o botão não aparece.
-            if (rede != atual || rede == Rede.YOUTUBE) return@runOnUiThread
+            if (rede != atual) return@runOnUiThread
             videoTocando = endereco
             opcoes = try {
                 val lista = JSONArray(resolucoes.orEmpty().ifEmpty { "[]" })
@@ -422,6 +430,7 @@ class MainActivity : Activity() {
     }
 
     private fun baixarVideo() {
+        if (atual == Rede.YOUTUBE) { baixarDoYoutube(); return }
         val direto = videoTocando?.takeIf { it.startsWith("https://") }
         val lista = opcoes.ifEmpty { listOfNotNull((direto ?: capturado[atual.ordinal])?.let { it to "" }) }.filter { podeBaixar(it.first) }
         if (lista.isEmpty()) {
@@ -438,6 +447,91 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancelar", null)
             .show()
     }
+
+    private var baixandoDoYoutube = false
+
+    /** No YouTube o app pergunta as resoluções, baixa a escolhida e salva em Downloads/YouTube. */
+    private fun baixarDoYoutube() {
+        if (baixandoDoYoutube) { aviso("Já tem um vídeo sendo baixado."); return }
+        val id = Youtube.idDoVideo(telas[atual.ordinal]?.url)
+        if (id == null) android.util.Log.w("EF", "youtube sem id: ${telas[atual.ordinal]?.url}")
+        if (id == null) { aviso("Abra o vídeo para baixar."); return }
+        baixandoDoYoutube = true
+        aviso("Procurando as resoluções…")
+        Thread {
+            val achado = try { Youtube.opcoes(id) } catch (e: Exception) { android.util.Log.w("EF", "youtube $id: $e"); null }
+            runOnUiThread {
+                baixandoDoYoutube = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (achado == null) { aviso("O YouTube não liberou este vídeo para baixar agora. Tente outro vídeo ou tente mais tarde."); return@runOnUiThread }
+                val (titulo, lista) = achado
+                var escolhida = 0
+                val nomes = lista.mapIndexed { i, o ->
+                    val mega = if (o.tamanho > 0) "  ·  ${maxOf(1, o.tamanho / 1048576)} MB" else ""
+                    (if (i == 0) "${o.nome} (a maior)" else o.nome) + mega
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Baixar em qual resolução?")
+                    .setSingleChoiceItems(nomes.toTypedArray(), 0) { _, i -> escolhida = i }
+                    .setPositiveButton("Baixar") { _, _ -> buscarDoYoutube(lista[escolhida], titulo) }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            }
+        }.start()
+    }
+
+    private fun buscarDoYoutube(opcao: Youtube.Opcao, titulo: String) {
+        if (baixandoDoYoutube) return
+        baixandoDoYoutube = true
+        val parar = java.util.concurrent.atomic.AtomicBoolean(false)
+        val janela = AlertDialog.Builder(this)
+            .setTitle("Baixando ${opcao.nome}")
+            .setMessage("0%\n\nDeixe o app aberto até terminar.")
+            .setCancelable(false)
+            .setNegativeButton("Cancelar") { _, _ -> parar.set(true) }
+            .show()
+        Thread {
+            var ultimo = -1
+            val fim = try {
+                val nome = Youtube.baixar(applicationContext, opcao, titulo, { parar.get() }) { n ->
+                    if (n != ultimo) {
+                        ultimo = n
+                        runOnUiThread { if (janela.isShowing) janela.setMessage("$n%\n\nDeixe o app aberto até terminar.") }
+                    }
+                }
+                "Pronto: o vídeo está em Downloads, pasta YouTube.\n$nome"
+            } catch (_: Youtube.Cancelado) {
+                "Download cancelado."
+            } catch (e: Exception) {
+                android.util.Log.w("EF", "youtube baixar: $e")
+                "Não foi possível baixar este vídeo do YouTube."
+            }
+            runOnUiThread {
+                baixandoDoYoutube = false
+                try { if (janela.isShowing) janela.dismiss() } catch (_: Exception) {}
+                aviso(fim)
+            }
+        }.start()
+    }
+
+    /** Quando um download do Estragando, do Faceburro ou do X falha, diz o motivo em vez de falhar calado. */
+    private val fimDeDownload = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            val id = i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
+            if (id !in meusDownloads) return
+            meusDownloads.remove(id)
+            try {
+                getSystemService(DownloadManager::class.java).query(DownloadManager.Query().setFilterById(id))?.use { r ->
+                    if (r.moveToFirst() && r.getInt(r.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_FAILED) {
+                        val motivo = r.getInt(r.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                        aviso("O download falhou (motivo $motivo). Deixe o vídeo tocar um pouco e tente de novo.")
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+    private val meusDownloads = HashSet<Long>()
 
     private fun podeBaixar(endereco: String): Boolean {
         val u = Uri.parse(endereco)
@@ -459,7 +553,7 @@ class MainActivity : Activity() {
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "${atual.nome}/$nome")
             CookieManager.getInstance().getCookie(endereco)?.let { pedido.addRequestHeader("Cookie", it) }
-            getSystemService(DownloadManager::class.java).enqueue(pedido)
+            meusDownloads.add(getSystemService(DownloadManager::class.java).enqueue(pedido))
             aviso("Baixando… o vídeo vai para Downloads, pasta ${atual.nome}.")
         } catch (e: Exception) {
             aviso("Não foi possível baixar este vídeo.")
@@ -628,6 +722,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(fimDeDownload) } catch (_: Exception) {}
         telas.forEach { it?.let { w -> miolo.removeView(w); w.destroy() } }
         super.onDestroy()
     }
@@ -641,8 +736,11 @@ class MainActivity : Activity() {
             "doubleclick.net", "googlesyndication.com", "googleadservices.com", "googletagservices.com",
             "googletagmanager.com", "google-analytics.com", "adnxs.com", "adsrvr.org", "amazon-adsystem.com",
             "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "scorecardresearch.com", "moatads.com",
-            "an.facebook.com", "atdmt.com", "atlassolutions.com",
+            "an.facebook.com", "atdmt.com", "atlassolutions.com", "adservice.google.com", "2mdn.net", "ads.youtube.com",
         )
+
+        /** Endereços do próprio YouTube que só servem para anúncio. */
+        val CAMINHOS_DE_ANUNCIO = listOf("/pagead/", "/api/stats/ads", "/ptracking", "/get_midroll_info", "/youtubei/v1/player/ad_break")
 
         /** Os vídeos longos vêm em duas partes, imagem e som; a parte só de som não serve para baixar. */
         fun soAudio(u: Uri): Boolean = try {
@@ -748,6 +846,64 @@ class MainActivity : Activity() {
 """
 
         /** Roda no X antes de tudo: anota as resoluções de cada vídeo que a página recebe. */
+        /** Roda no YouTube antes de tudo: tira os anúncios, esconde os blocos e pula o que sobrar. */
+        const val GANCHO_Y = """
+(function () {
+  if (window.__efY) return; window.__efY = 1;
+  // 1. Tira os anúncios da resposta do YouTube antes de o player ler (mesma ideia dos bloqueadores).
+  var CAMPOS = ['adPlacements', 'adSlots', 'playerAds', 'adBreakHeartbeatParams'];
+  function podar(o) {
+    try {
+      if (!o || typeof o !== 'object') return o;
+      for (var i = 0; i < CAMPOS.length; i++) if (CAMPOS[i] in o) delete o[CAMPOS[i]];
+      if (o.playerResponse && typeof o.playerResponse === 'object') podar(o.playerResponse);
+      if (Array.isArray(o)) for (var j = 0; j < o.length && j < 8; j++) if (o[j] && (o[j].playerResponse || o[j].adPlacements)) podar(o[j]);
+    } catch (e) {}
+    return o;
+  }
+  var ler = JSON.parse;
+  JSON.parse = function () { return podar(ler.apply(this, arguments)); };
+  try {
+    var rj = Response.prototype.json;
+    Response.prototype.json = function () { return rj.apply(this, arguments).then(podar); };
+  } catch (e) {}
+  try {
+    var guardado = podar(window.ytInitialPlayerResponse);
+    Object.defineProperty(window, 'ytInitialPlayerResponse', {
+      configurable: true, get: function () { return guardado; }, set: function (n) { guardado = podar(n); }
+    });
+  } catch (e) {}
+  // 2. Some com os blocos de anúncio das listas.
+  var css = 'ad-slot-renderer,ytm-ad-slot-renderer,ytm-promoted-sponsored-ads-renderer,ytm-promoted-video-renderer,' +
+    'ytm-companion-ad-renderer,ytm-companion-slot,ytm-in-feed-ad-layout-renderer,ytm-display-ad-renderer,' +
+    'ytm-banner-promo-renderer,ytm-statement-banner-renderer,ytm-mealbar-promo-renderer,.ytp-ad-overlay-container,' +
+    '.ytp-ad-module,.video-ads,#player-ads,#masthead-ad,ytd-ad-slot-renderer,' +
+    'ytm-rich-item-renderer:has(ad-slot-renderer),ytm-item-section-renderer:has(> lazy-list > ad-slot-renderer),' +
+    'ytm-reel-player-overlay-renderer:has(.badge-style-type-ad){display:none !important}';
+  function estilo() {
+    if (document.getElementById('ef-sem-anuncio') || !document.documentElement) return;
+    var s = document.createElement('style'); s.id = 'ef-sem-anuncio'; s.textContent = css;
+    (document.head || document.documentElement).appendChild(s);
+  }
+  // 3. Se mesmo assim um anúncio começar a tocar, pula na hora, sem som.
+  var calei = false;
+  function pular() {
+    estilo();
+    var p = document.querySelector('.ad-showing, .ad-interrupting');
+    var v = document.querySelector('video');
+    if (!p) { if (calei && v) { v.muted = false; calei = false; } return; }
+    if (v) {
+      if (!v.muted) { v.muted = true; calei = true; }
+      if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.2) v.currentTime = v.duration;
+    }
+    var b = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button, .ytp-ad-skip-button-slot button');
+    if (b) b.click();
+  }
+  setInterval(pular, 250);
+  window.__efYpulou = pular;
+})();
+"""
+
         const val GANCHO_X = """
 (function () {
   if (window.__efX) return; window.__efX = 1;
