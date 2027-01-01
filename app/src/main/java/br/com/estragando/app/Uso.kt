@@ -14,7 +14,7 @@ import java.util.UUID
 object Uso {
     private lateinit var p: SharedPreferences
     @Volatile private var enviando = false
-    private val REDES = listOf("e", "f")
+    private val REDES = listOf("e", "f", "x", "y")
 
     fun abrir(c: Context) {
         p = c.applicationContext.getSharedPreferences("uso", 0)

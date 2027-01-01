@@ -4,7 +4,8 @@ Um app Android com um ícone só, que se chama **Estragando** quando está no In
 Dentro dele, o botão no alto troca de um para o outro.
 
 - Esconde publicações patrocinadas e não fala com servidores de propaganda.
-- Quando um vídeo toca, aparece "Baixar vídeo" (vai para Downloads).
+- No alto, um ícone para cada rede: Estragando (Instagram), Faceburro (Facebook), X e YouTube.
+- Quando um vídeo toca no Instagram, no Facebook ou no X, aparece "Baixar vídeo" (vai para Downloads). No X dá para escolher a resolução; a maior vem marcada. No YouTube não há download.
 - O app não vê nem guarda senhas; só usa conexão protegida.
 - Registra para o dono apenas o @ que a pessoa escreveu e o tempo de uso, e avisa isso na primeira abertura.
 

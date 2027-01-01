@@ -34,37 +34,58 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayInputStream
+import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private enum class Rede(val nome: String, val letra: String, val inicio: String, val cor: Int, val icone: Int) {
-        ESTRAGANDO("Estragando", "e", "https://www.instagram.com/", R.color.estragando, R.mipmap.ic_estragando),
-        FACEBURRO("Faceburro", "f", "https://m.facebook.com/", R.color.faceburro, R.mipmap.ic_faceburro);
-
-        val outra get() = if (this == ESTRAGANDO) FACEBURRO else ESTRAGANDO
+    private enum class Rede(
+        val nome: String, val letra: String, val inicio: String, val cor: Int, val icone: Int, val desenho: Int,
+        /** Endereços que continuam dentro do app; qualquer outro abre no navegador do celular. */
+        val casa: List<String>,
+    ) {
+        ESTRAGANDO(
+            "Estragando", "e", "https://www.instagram.com/", R.color.estragando, R.mipmap.ic_estragando, R.drawable.frente_estragando,
+            listOf("instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fbsbx.com", "meta.com"),
+        ),
+        FACEBURRO(
+            "Faceburro", "f", "https://m.facebook.com/", R.color.faceburro, R.mipmap.ic_faceburro, R.drawable.frente_faceburro,
+            listOf("facebook.com", "fb.com", "fb.me", "fb.watch", "messenger.com", "meta.com", "facebook.net", "fbcdn.net", "fbsbx.com", "instagram.com"),
+        ),
+        X(
+            "X", "x", "https://x.com/", R.color.rede_x, R.mipmap.ic_estragando, R.drawable.frente_x,
+            listOf("x.com", "twitter.com", "twimg.com"),
+        ),
+        YOUTUBE(
+            "YouTube", "y", "https://m.youtube.com/", R.color.rede_youtube, R.mipmap.ic_estragando, R.drawable.frente_youtube,
+            listOf("youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "accounts.google.com"),
+        ),
     }
 
-    private val telas = arrayOfNulls<WebView>(2)
+    private val telas = arrayOfNulls<WebView>(Rede.values().size)
+    private val botoes = arrayOfNulls<View>(Rede.values().size)
 
     /** Último endereço de vídeo que cada tela pediu à internet (usado quando a página esconde o endereço). */
-    private val capturado = arrayOfNulls<String>(2)
+    private val capturado = arrayOfNulls<String>(Rede.values().size)
     private var atual = Rede.ESTRAGANDO
     private var videoTocando: String? = null
+
+    /** Resoluções que a página ofereceu para o vídeo que está tocando: endereço e nome ("720p"), a maior primeiro. */
+    private var opcoes: List<Pair<String, String>> = emptyList()
     private var agente = ""
 
     private lateinit var raiz: FrameLayout
     private lateinit var coluna: LinearLayout
     private lateinit var titulo: TextView
-    private lateinit var trocar: TextView
     private lateinit var miolo: FrameLayout
     private lateinit var progresso: ProgressBar
     private lateinit var baixar: TextView
@@ -104,7 +125,7 @@ class MainActivity : Activity() {
     /** Um endereço do Instagram ou do Facebook entregue junto com o ícone abre direto nele. */
     private fun abrirEndereco(i: Intent?) {
         val u = i?.data ?: return
-        if (u.scheme == "https" && daCasa(u)) telas[atual.ordinal]?.loadUrl(u.toString())
+        if (u.scheme == "https" && daCasa(u, atual)) telas[atual.ordinal]?.loadUrl(u.toString())
     }
 
     /** Cada ícone da tela do celular abre a sua rede. */
@@ -129,19 +150,22 @@ class MainActivity : Activity() {
             setPadding(dp(16), 0, 0, 0)
         }
         titulo = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 19f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE); textSize = 18f; typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
             setOnClickListener { telas[atual.ordinal]?.reload() }
             setOnLongClickListener { telas[atual.ordinal]?.loadUrl(atual.inicio); true }
         }
-        trocar = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 14f; typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(14), 0, dp(14), 0)
-            background = GradientDrawable().apply { cornerRadius = dp(17).toFloat(); setColor(0x33FFFFFF) }
-            setOnClickListener { mostrar(atual.outra) }
-        }
         barra.addView(titulo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        barra.addView(trocar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)))
+        // Um ícone para cada rede; o da rede aberta fica aceso.
+        for (rede in Rede.values()) {
+            val caixa = FrameLayout(this).apply {
+                contentDescription = rede.nome
+                setOnClickListener { mostrar(rede) }
+                addView(ImageView(this@MainActivity).apply { setImageResource(rede.desenho); scaleX = 1.9f; scaleY = 1.9f })
+            }
+            botoes[rede.ordinal] = caixa
+            barra.addView(caixa, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(4) })
+        }
         val pontinhos = TextView(this).apply {
             text = "⋮"; setTextColor(Color.WHITE); textSize = 24f; gravity = Gravity.CENTER
             contentDescription = "Mais opções"
@@ -194,7 +218,10 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         run { window.statusBarColor = cor; window.navigationBarColor = cor }
         titulo.text = rede.nome
-        trocar.text = "Ir para o ${rede.outra.nome}  ›"
+        for (r in Rede.values()) botoes[r.ordinal]?.apply {
+            alpha = if (r == rede) 1f else 0.55f
+            background = if (r == rede) GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x40FFFFFF) } else null
+        }
         baixar.background = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(cor) }
         @Suppress("DEPRECATION")
         setTaskDescription(ActivityManager.TaskDescription(rede.nome, rede.icone))
@@ -251,7 +278,7 @@ class MainActivity : Activity() {
             val esquema = u.scheme?.lowercase()
             if (esquema == "http") return true // sem cadeado, não abre
             if (esquema == "https") {
-                if (!p.isForMainFrame || daCasa(u)) return false
+                if (!p.isForMainFrame || daCasa(u, rede)) return false
                 abrirFora(u)
                 return true
             }
@@ -271,7 +298,15 @@ class MainActivity : Activity() {
             return null
         }
 
+        private var recursos = 0
+
+        // No X, o leitor de resoluções precisa entrar antes de a página pedir a lista de publicações.
+        override fun onLoadResource(v: WebView, url: String?) {
+            if (rede == Rede.X && recursos++ < 25) v.evaluateJavascript(GANCHO_X, null)
+        }
+
         override fun onPageStarted(v: WebView, url: String?, icone: Bitmap?) {
+            recursos = 0
             if (rede == atual) esconderBaixar()
         }
 
@@ -336,10 +371,10 @@ class MainActivity : Activity() {
         fimTelaCheia = null
     }
 
-    private fun daCasa(u: Uri): Boolean {
+    private fun daCasa(u: Uri, rede: Rede): Boolean {
         val h = u.host?.lowercase() ?: return false
-        if (h == "l.instagram.com" || h == "l.facebook.com" || h == "lm.facebook.com") return false
-        return CASA.any { h == it || h.endsWith(".$it") }
+        if (h == "l.instagram.com" || h == "l.facebook.com" || h == "lm.facebook.com" || h == "t.co") return false
+        return rede.casa.any { h == it || h.endsWith(".$it") }
     }
 
     private fun abrirFora(u: Uri) {
@@ -354,9 +389,16 @@ class MainActivity : Activity() {
     /** A página avisa quando um vídeo começa ou para de tocar. */
     private inner class Ponte(val rede: Rede) {
         @JavascriptInterface
-        fun tocando(endereco: String?) = runOnUiThread {
-            if (rede != atual) return@runOnUiThread
+        fun tocando(endereco: String?, resolucoes: String?) = runOnUiThread {
+            // O YouTube protege os vídeos contra download: lá o botão não aparece.
+            if (rede != atual || rede == Rede.YOUTUBE) return@runOnUiThread
             videoTocando = endereco
+            opcoes = try {
+                val lista = JSONArray(resolucoes.orEmpty().ifEmpty { "[]" })
+                List(lista.length()) { lista.getJSONArray(it).let { par -> par.getString(0) to par.getString(1) } }
+            } catch (_: Exception) {
+                emptyList()
+            }
             baixar.removeCallbacks(somir)
             baixar.visibility = View.VISIBLE
         }
@@ -376,18 +418,38 @@ class MainActivity : Activity() {
         baixar.removeCallbacks(somir)
         baixar.visibility = View.GONE
         videoTocando = null
+        opcoes = emptyList()
     }
 
     private fun baixarVideo() {
         val direto = videoTocando?.takeIf { it.startsWith("https://") }
-        val endereco = direto ?: capturado[atual.ordinal]
-        val host = endereco?.let { Uri.parse(it).host?.lowercase() }
-        if (endereco == null || host == null || !(host.endsWith("fbcdn.net") || host.endsWith("cdninstagram.com"))) {
+        val lista = opcoes.ifEmpty { listOfNotNull((direto ?: capturado[atual.ordinal])?.let { it to "" }) }.filter { podeBaixar(it.first) }
+        if (lista.isEmpty()) {
             aviso("Ainda não deu para pegar este vídeo. Deixe tocar um pouco e toque de novo.")
             return
         }
+        if (lista.size == 1) { baixar(lista[0]); return }
+        // Mais de uma resolução: a maior já vem marcada.
+        var escolhida = 0
+        AlertDialog.Builder(this)
+            .setTitle("Baixar em qual resolução?")
+            .setSingleChoiceItems(lista.mapIndexed { i, o -> if (i == 0) "${o.second} (a maior)" else o.second }.toTypedArray(), 0) { _, i -> escolhida = i }
+            .setPositiveButton("Baixar") { _, _ -> baixar(lista[escolhida]) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun podeBaixar(endereco: String): Boolean {
+        val u = Uri.parse(endereco)
+        val host = u.host?.lowercase() ?: return false
+        return u.scheme == "https" && SERVIDORES_DE_VIDEO.any { host == it || host.endsWith(".$it") }
+    }
+
+    private fun baixar(opcao: Pair<String, String>) {
+        val (endereco, resolucao) = opcao
         try {
-            val nome = "${atual.nome}-${SimpleDateFormat("yyyy-MM-dd-HHmmss", Locale.US).format(Date())}.mp4"
+            val quando = SimpleDateFormat("yyyy-MM-dd-HHmmss", Locale.US).format(Date())
+            val nome = "${atual.nome}-$quando${if (resolucao.isEmpty()) "" else "-$resolucao"}.mp4"
             val pedido = DownloadManager.Request(Uri.parse(endereco))
                 .addRequestHeader("User-Agent", agente)
                 .addRequestHeader("Referer", atual.inicio)
@@ -456,9 +518,12 @@ class MainActivity : Activity() {
         try {
             val pm = packageManager
             // Primeiro liga o ícone certo, depois desliga o outro: nunca fica sem nenhum.
-            for (rede in listOf(atual, atual.outra)) {
+            // X e YouTube não têm ícone próprio: fica o da última das duas primeiras redes.
+            val certa = if (atual == Rede.FACEBURRO) Rede.FACEBURRO else if (atual == Rede.ESTRAGANDO) Rede.ESTRAGANDO else return
+            val outra = if (certa == Rede.ESTRAGANDO) Rede.FACEBURRO else Rede.ESTRAGANDO
+            for (rede in listOf(certa, outra)) {
                 val nome = ComponentName(this, "$packageName.${rede.nome}")
-                val quer = if (rede == atual) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                val quer = if (rede == certa) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
                 if (pm.getComponentEnabledSetting(nome) != quer) pm.setComponentEnabledSetting(nome, quer, PackageManager.DONT_KILL_APP)
             }
         } catch (_: Exception) {
@@ -516,7 +581,7 @@ class MainActivity : Activity() {
         val janela = AlertDialog.Builder(this)
             .setTitle(if (primeiraVez) "Antes de começar" else "Meu @ e privacidade")
             .setMessage(
-                "Este app foi feito por um amigo. Ele não é do Instagram nem do Facebook.\n\n" +
+                "Este app foi feito por um amigo. Ele não é do Instagram, do Facebook, do X nem do YouTube.\n\n" +
                     "• Você entra com a sua conta nas páginas oficiais. O app não vê nem guarda a sua senha.\n" +
                     "• O dono do app vê num painel o seu @ e quanto tempo você usou o app.\n" +
                     "• O que você vê, curte ou escreve não é registrado.",
@@ -568,11 +633,8 @@ class MainActivity : Activity() {
     }
 
     private companion object {
-        /** Endereços que continuam dentro do app; qualquer outro abre no navegador do celular. */
-        val CASA = listOf(
-            "instagram.com", "facebook.com", "fb.com", "fb.me", "fb.watch", "messenger.com", "meta.com",
-            "facebook.net", "fbcdn.net", "cdninstagram.com", "fbsbx.com",
-        )
+        /** De onde o app aceita baixar vídeo. */
+        val SERVIDORES_DE_VIDEO = listOf("fbcdn.net", "cdninstagram.com", "twimg.com")
 
         /** Servidores de propaganda e de rastreio: o app nem chega a pedir nada a eles. */
         val PROPAGANDA = listOf(
@@ -598,7 +660,7 @@ class MainActivity : Activity() {
         const val ROTEIRO = """
 (function () {
   if (window.__ef) return; window.__ef = 1;
-  var PATROCINADO = /^(patrocinado|sponsored|publicidade|anúncio|anuncio|propaganda)$/i;
+  var PATROCINADO = /^(patrocinado|sponsored|publicidade|anúncio|anuncio|propaganda|promovido|promoted|ad)$/i;
   var CAIXAS = 'article, div[role="article"], div[data-tracking-duration-id], div[data-pagelet^="FeedUnit"]';
   function limpar() {
     var caixas = document.querySelectorAll(CAIXAS);
@@ -611,7 +673,7 @@ class MainActivity : Activity() {
         var t = textos[j];
         if (t.childElementCount) continue;
         var s = (t.textContent || '').trim();
-        if (s.length > 2 && s.length < 14 && PATROCINADO.test(s)) { c.style.display = 'none'; break; }
+        if (s.length > 1 && s.length < 14 && PATROCINADO.test(s)) { c.style.display = 'none'; break; }
       }
     }
   }
@@ -621,7 +683,7 @@ class MainActivity : Activity() {
   limpar();
 
   // Tira os convites para abrir ou baixar o app oficial.
-  var CONVITE = /^(abrir (o )?(app|aplicativo|instagram|facebook)|open (the )?(app|instagram|facebook)|usar o (app|aplicativo)|use the app)$/i;
+  var CONVITE = /^(abrir (o )?(app|aplicativo|instagram|facebook|x)|open (the )?(app|instagram|facebook|x)|usar o (app|aplicativo)|use the app)$/i;
   var FAIXA = /^(baixe o facebook para android|get facebook for android)/i;
   function sumir(e) { e.style.setProperty('display', 'none', 'important'); }
   function convites() {
@@ -639,7 +701,19 @@ class MainActivity : Activity() {
       for (var p = b; p && p !== document.body; p = p.parentElement) {
         if (getComputedStyle(p).position === 'fixed') { preso = p; break; }
       }
-      if (preso) {
+      var janela = b.closest('[role="dialog"]');
+      if (janela && /^https:\/\/(x|twitter)\.com\//.test(location.href)) {
+        // No X o convite vem numa janela por cima da página: some a janela inteira.
+        // Fecha pelo botão dela mesma, para a página voltar a rolar. Nunca esconde mais do que a janela.
+        var fechar = null, c = janela;
+        for (var n = 0; n < 4 && c && c !== document.body && !fechar; n++, c = c.parentElement) {
+          fechar = c.querySelector('[aria-label="Dismiss"], [aria-label="Dispensar"], [aria-label="Close"], [aria-label="Fechar"], [data-testid="app-bar-close"]');
+        }
+        b.__efConvite = 0;
+        if (fechar) { fechar.click(); continue; }
+        b.__efConvite = 1;
+        alvo = janela;
+      } else if (preso) {
         var r = preso.getBoundingClientRect();
         if (r.top > innerHeight / 2 && r.height < innerHeight * 0.3) alvo = preso;
       } else if (faixa) {
@@ -654,12 +728,59 @@ class MainActivity : Activity() {
   convites();
 
   function eVideo(e) { return e.target && e.target.tagName === 'VIDEO'; }
-  function tocou(v) { try { EF.tocando(v.currentSrc || v.src || ''); } catch (x) {} }
+  function tocou(v) {
+    try {
+      var ops = '';
+      if (window.__efVideos) {
+        var m = window.__efVideos, l = m[window.__efChave(v.poster || '')];
+        if (!l) { var ks = Object.keys(m); if (ks.length === 1) l = m[ks[0]]; }
+        if (l) ops = JSON.stringify(l.map(function (x) { return [x.u, x.a ? x.a + 'p' : 'vídeo']; }));
+      }
+      EF.tocando(v.currentSrc || v.src || '', ops);
+    } catch (x) {}
+  }
   document.addEventListener('playing', function (e) { if (eVideo(e)) tocou(e.target); }, true);
   document.addEventListener('pause', function (e) { if (eVideo(e)) try { EF.parou(); } catch (x) {} }, true);
   document.addEventListener('ended', function (e) { if (eVideo(e)) try { EF.parou(); } catch (x) {} }, true);
   var vs = document.querySelectorAll('video');
   for (var k = 0; k < vs.length; k++) if (!vs[k].paused) tocou(vs[k]);
+})();
+"""
+
+        /** Roda no X antes de tudo: anota as resoluções de cada vídeo que a página recebe. */
+        const val GANCHO_X = """
+(function () {
+  if (window.__efX) return; window.__efX = 1;
+  var mapa = window.__efVideos = {};
+  function chave(u) { var m = /twimg\.com\/([^?]+?)(\.[a-z0-9]+)?(\?|$)/i.exec(u || ''); return m ? m[1] : ''; }
+  function andar(o, n) {
+    if (!o || typeof o !== 'object' || n > 40) return;
+    if (o.video_info && o.video_info.variants && o.media_url_https) {
+      var vs = [];
+      o.video_info.variants.forEach(function (v) {
+        if (v.content_type !== 'video/mp4' || !v.url) return;
+        var r = /\/(\d+)x(\d+)\//.exec(v.url);
+        vs.push({ u: v.url, a: r ? Math.min(+r[1], +r[2]) : 0, b: v.bitrate || 0 });
+      });
+      vs.sort(function (x, y) { return y.b - x.b; });
+      if (vs.length) mapa[chave(o.media_url_https)] = vs;
+    }
+    for (var k in o) if (o[k] && typeof o[k] === 'object') andar(o[k], n + 1);
+  }
+  function ler(t) { if (t && t.length > 200 && t.indexOf('video_info') > 0) { try { andar(JSON.parse(t), 0); } catch (e) {} } }
+  var abrir = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function () {
+    this.addEventListener('load', function () { try { if (!this.responseType || this.responseType === 'text') ler(this.responseText); } catch (e) {} });
+    return abrir.apply(this, arguments);
+  };
+  var busca = window.fetch;
+  if (busca) window.fetch = function () {
+    return busca.apply(this, arguments).then(function (r) {
+      try { if (/json/.test(r.headers.get('content-type') || '')) r.clone().text().then(ler, function () {}); } catch (e) {}
+      return r;
+    });
+  };
+  window.__efChave = chave;
 })();
 """
     }
