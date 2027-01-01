@@ -452,12 +452,17 @@ class MainActivity : Activity() {
 
     /** No YouTube o app pergunta as resoluções, baixa a escolhida e salva em Downloads/YouTube. */
     private fun baixarDoYoutube() {
-        if (baixandoDoYoutube) { aviso("Já tem um vídeo sendo baixado."); return }
+        if (Baixador.ativo) { acompanharDownload(); return }
+        if (baixandoDoYoutube) return
         val id = Youtube.idDoVideo(telas[atual.ordinal]?.url)
         if (id == null) android.util.Log.w("EF", "youtube sem id: ${telas[atual.ordinal]?.url}")
         if (id == null) { aviso("Abra o vídeo para baixar."); return }
         baixandoDoYoutube = true
         aviso("Procurando as resoluções…")
+        val tela = telas[atual.ordinal]
+        if (tela == null) { baixandoDoYoutube = false; return }
+        tela.evaluateJavascript("(function(){try{return (window.ytcfg&&ytcfg.get('VISITOR_DATA'))||''}catch(e){return ''}})()") { r ->
+        val daPagina = r?.trim('"')?.replace("\\u003d", "=")?.takeIf { it.isNotEmpty() && it != "null" }
         Thread {
             val achado = try { Youtube.opcoes(id) } catch (e: Exception) { android.util.Log.w("EF", "youtube $id: $e"); null }
             runOnUiThread {
@@ -478,40 +483,45 @@ class MainActivity : Activity() {
                     .show()
             }
         }.start()
+        }
     }
 
     private fun buscarDoYoutube(opcao: Youtube.Opcao, titulo: String) {
-        if (baixandoDoYoutube) return
-        baixandoDoYoutube = true
-        val parar = java.util.concurrent.atomic.AtomicBoolean(false)
+        if (Baixador.ativo) return
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 9)
+        }
+        Baixador.comecar(applicationContext, opcao, titulo)
+        acompanharDownload()
+    }
+
+    private var janelaDoDownload: AlertDialog? = null
+
+    /** Mostra o andamento do download que o Baixador está fazendo; fechar a janela não interrompe nada. */
+    private fun acompanharDownload() {
+        if (janelaDoDownload?.isShowing == true || (!Baixador.ativo && Baixador.fim == null)) return
         val janela = AlertDialog.Builder(this)
-            .setTitle("Baixando ${opcao.nome}")
-            .setMessage("0%\n\nDeixe o app aberto até terminar.")
-            .setCancelable(false)
-            .setNegativeButton("Cancelar") { _, _ -> parar.set(true) }
+            .setTitle("Baixando do YouTube")
+            .setMessage("0%")
+            .setPositiveButton("Esconder", null)
+            .setNegativeButton("Cancelar") { _, _ -> Baixador.parar.set(true) }
             .show()
-        Thread {
-            var ultimo = -1
-            val fim = try {
-                val nome = Youtube.baixar(applicationContext, opcao, titulo, { parar.get() }) { n ->
-                    if (n != ultimo) {
-                        ultimo = n
-                        runOnUiThread { if (janela.isShowing) janela.setMessage("$n%\n\nDeixe o app aberto até terminar.") }
-                    }
+        janelaDoDownload = janela
+        val olhar = object : Runnable {
+            override fun run() {
+                if (isFinishing || isDestroyed) return
+                if (Baixador.ativo) {
+                    val n = Baixador.andamento
+                    if (janela.isShowing) janela.setMessage((if (n >= 90) "$n%  ·  juntando imagem e som" else "$n%") + "\n\nPode sair do app: o download continua e aparece nas notificações.")
+                    miolo.postDelayed(this, 400)
+                } else {
+                    try { if (janela.isShowing) janela.dismiss() } catch (_: Exception) {}
+                    janelaDoDownload = null
+                    Baixador.fim?.let { aviso(it); Baixador.fim = null }
                 }
-                "Pronto: o vídeo está em Downloads, pasta YouTube.\n$nome"
-            } catch (_: Youtube.Cancelado) {
-                "Download cancelado."
-            } catch (e: Exception) {
-                android.util.Log.w("EF", "youtube baixar: $e")
-                "Não foi possível baixar este vídeo do YouTube."
             }
-            runOnUiThread {
-                baixandoDoYoutube = false
-                try { if (janela.isShowing) janela.dismiss() } catch (_: Exception) {}
-                aviso(fim)
-            }
-        }.start()
+        }
+        miolo.post(olhar)
     }
 
     /** Quando um download do Estragando, do Faceburro ou do X falha, diz o motivo em vez de falhar calado. */
@@ -586,6 +596,7 @@ class MainActivity : Activity() {
         super.onResume()
         telas[atual.ordinal]?.onResume()
         desde = SystemClock.elapsedRealtime()
+        acompanharDownload()
         raiz.postDelayed(relogio, 60_000)
     }
 

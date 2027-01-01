@@ -1,0 +1,11 @@
+# O motor do YouTube roda o código do próprio YouTube com o Rhino, que procura classes pelo nome.
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-dontwarn org.mozilla.javascript.**
+-keep class org.schabi.newpipe.extractor.timeago.patterns.** { *; }
+-dontwarn com.google.re2j.**
+-dontwarn javax.script.**
+-dontwarn java.beans.**
+-dontwarn jdk.dynalink.**
+-dontwarn javax.annotation.**
+-dontwarn org.jspecify.**

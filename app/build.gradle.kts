@@ -28,13 +28,19 @@ android {
         release {
             manifestPlaceholders["semCadeado"] = "false"
             isMinifyEnabled = true; isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "regras.pro")
             signingConfig = signingConfigs.findByName("release")
         }
     }
     buildFeatures { buildConfig = true }
-    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-    kotlinOptions { jvmTarget = "17" }
+    compileOptions { isCoreLibraryDesugaringEnabled = true; sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     packaging { resources.excludes += setOf("kotlin/**", "META-INF/**", "**.kotlin_builtins", "DebugProbesKt.bin") }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
+}
+
+dependencies {
+    // O motor que conversa com o YouTube para o download (o mesmo do NewPipe, de código aberto).
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.3")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }

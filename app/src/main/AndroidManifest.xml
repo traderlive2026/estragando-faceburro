@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Para o download do YouTube continuar com o app fechado e mostrar o andamento. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Só para instalar a própria atualização. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application
@@ -18,6 +23,7 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale" />
         <receiver android:name=".InstallReceiver" android:exported="false" />
+        <service android:name=".Baixador" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Um ícone só na tela do celular. O app liga o que tem o nome da rede em uso e desliga o outro. -->
         <activity-alias
             android:name=".Estragando"
